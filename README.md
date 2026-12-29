@@ -17,20 +17,21 @@ Observed on:
 - **Dock:** Thunderbolt 3 dock (Intel JHL6540 Alpine Ridge, tunneling DisplayPort)
 - **Monitor:** Ultrawide 3440x1440 @ 165 Hz DisplayPort monitor (e.g., Samsung Odyssey G5 `LC34G55T`) with internal panel disabled while docked
 
-## Root-Cause Summary
+## If the drop-in is already active
+
+[Follow-up on Fedora 45 and Plasma 6.8.4](fedora-45-follow-up.md) covers two settings the installer leaves alone. Check DDC/CI permission on the active external output and the separate display sleep timeout while locked on AC. The report includes verification and rollback steps. Physical wake reliability is still unconfirmed.
+
+## Observations from the original failure
 
 Inspecting `journalctl --user -u plasma-powerdevil.service` and kernel DRM/Thunderbolt logs during a sleep/wake failure showed:
 
 1. **DP-AUX / DDC/CI bus stalls during sleep and replug:** When the display dims or enters DPMS sleep, PowerDevil's `libddcutil` integration sends DDC/CI brightness commands over the DisplayPort AUX I2C bus (`/dev/i2c-*`), failing retries with `-3007` (`DDCRC_RETRIES`). After unplugging and replugging the Thunderbolt dock, DRM re-detects the DisplayPort connector, but DP-AUX immediately fails with `EREMOTEIO(-121)` (`ddc working: false`) until the link bounces again.
-2. **External-only output topology amplifies the black screen:** When KWin's output configuration disables `eDP-1` whenever `DP-1` is present, KWin keeps the laptop panel off as long as DRM reports `DP-1` connected — even when the monitor's DP receiver/AUX channel is wedged — until the dock is physically unplugged (`There are no outputs - creating placeholder screen`).
-3. **Compounding factors on Thunderbolt 3 docks + high-refresh ultrawides:**
-   - Uncompressed `3440x1440@165Hz` (~21.1 Gbps at 8bpc RGB) exceeds native DP 1.2 HBR2 (`17.28 Gbps`, which Alpine Ridge Thunderbolt 3 controllers target), making post-DPMS link retraining sensitive to monitor deep-sleep and DP version negotiation.
-   - DDC/CI enabled in both PowerDevil and KWin (`allowDdcCi: true`).
-   - Thunderbolt router runtime PM (`power/control=auto`, `runtime_status=suspended`).
+2. **External-only layout.** With the laptop panel disabled, the external monitor is the only visible output. A placeholder-screen message can accompany an output change. That message alone cannot identify a DDC failure.
+3. **Other factors to isolate.** High refresh rates, monitor deep sleep and dock power management can affect link recovery. The configured mode and controller model alone do not establish the negotiated link speed, compression or the cause of a failed wake.
 
 ## Fix (Rung 1A — Lowest-Risk, Reversible, No Root)
 
-Disable PowerDevil's `libddcutil` DDC/CI probing via a user systemd drop-in (`POWERDEVIL_NO_DDCUTIL=1`). This stops PowerDevil from polling/writing the DP-AUX I2C bus during sleep, wake, and hotplug while leaving internal laptop brightness, monitor OSD buttons, and display sleep intact.
+Disable PowerDevil's `libddcutil` DDC/CI probing via a user systemd drop-in (`POWERDEVIL_NO_DDCUTIL=1`). This skips [PowerDevil’s DDC detector](https://github.com/KDE/powerdevil/blob/v6.8.4/daemon/controllers/ddcutildetector.cpp#L84-L114). It leaves the internal backlight, monitor buttons and display sleep settings alone. Other programs can still use DDC/CI.
 
 ### Quick Install
 
@@ -50,7 +51,7 @@ systemctl --user daemon-reload
 systemctl --user restart plasma-powerdevil.service
 ```
 
-*(Optional)* In **KDE System Settings → Display & Monitor**, also turn off **Control hardware brightness via DDC/CI** for the external display so KWin does not send DDC/CI traffic either.
+*(Optional)* In **KDE System Settings → Display & Monitor**, also turn off **Control hardware brightness via DDC/CI** for the external display to disallow hardware brightness control on that output. See the [command-line steps](fedora-45-follow-up.md#external-monitor).
 
 ### Verify
 
@@ -64,7 +65,7 @@ Expected:
 - `plasma-powerdevil.service` is `active`
 - `DropInPaths` includes `~/.config/systemd/user/plasma-powerdevil.service.d/no-ddcutil.conf`
 - `Environment` includes `POWERDEVIL_NO_DDCUTIL=1`
-- Journal shows no `ddca_start_watch_displays` / `libddcutil watch thread` startup or `/dev/i2c-*` `EREMOTEIO` retries.
+- Check the current service invocation for `ddca_start_watch_displays`, `libddcutil watch thread` or repeated DDC errors. A `Starting libddcutil` banner alone does not establish that a display watcher started.
 
 > **Testing status:** The drop-in, service reload, environment loading, and suppression of `libddcutil` display-watch polling have been verified on Fedora 45 / Plasma 6.8.4. Long-term real-world sleep/wake stability depends on the specific monitor firmware and dock chain; if your monitor still fails to wake, proceed through the escalation rungs below.
 
@@ -88,9 +89,9 @@ systemctl --user restart plasma-powerdevil.service
 Apply one rung at a time and test sleep/wake between changes:
 
 1. **Rung 1B — Lockscreen DPMS timeout (user-only):**
-   If your monitor only hangs after locking on AC power, increase or disable the lockscreen turn-off-display timeout in KDE System Settings → Power Management (or `~/.config/powerdevilrc` / `~/.config/kscreenlockerrc`).
+   If the problem appears while locked on AC power, [check the separate locked display timeout](fedora-45-follow-up.md#locked-display-on-ac). Keep the screen lock enabled.
 2. **Rung 2 — Refresh rate, monitor OSD, and dock isolation (user/hardware):**
-   - Lower the external monitor refresh rate from `165 Hz` to `120 Hz` or `100 Hz` in KDE Display Settings (stays within DP 1.2 HBR2 bandwidth over Thunderbolt 3 Alpine Ridge).
+   - Try a lower refresh rate listed for the current resolution, such as `120 Hz` or `100 Hz`. Record the original mode first. A lower rate reduces bandwidth demand.
    - Check the monitor OSD for **DisplayPort Version**, **Auto Source Switch**, and **Eco / Deep Sleep** options.
    - When the monitor is dark, test pressing the monitor's physical power/joystick button to distinguish monitor DP deep-sleep lockup from a host DPMS/compositor stall.
    - Test a direct USB-C-to-DisplayPort cable bypassing the Thunderbolt dock to isolate dock DP tunneling.
@@ -100,7 +101,7 @@ Apply one rung at a time and test sleep/wake between changes:
 
 ## Diagnostic Commands (Read-Only)
 
-Useful read-only commands when filing an upstream bug or troubleshooting your own setup:
+Use these commands locally. Redact hostnames, user paths, serial numbers and device identifiers before sharing results.
 
 ```sh
 # Current DRM connectors and DPMS state
