@@ -19,7 +19,9 @@ Observed on:
 
 ## If the drop-in is already active
 
-[Follow-up on Fedora 45 and Plasma 6.8.4](fedora-45-follow-up.md) covers two settings the installer leaves alone. Check DDC/CI permission on the active external output and the separate display sleep timeout while locked on AC. The report includes verification and rollback steps. Physical wake reliability is still unconfirmed.
+**The fault returned on our reference setup.** The monitor needed a power cycle even with PowerDevil DDC probing disabled, DDC/CI disallowed on the external output and a one-hour display timeout while locked. Treat the installer as a DDC workaround.
+
+For failures after a long idle period, see [prevent automatic display sleep on AC](fedora-45-follow-up.md#prevent-automatic-display-sleep-on-ac). This optional workaround keeps the screen powered while plugged in, including at the lock screen. It increases power use. We verified the setting and rollback procedure. Physical reliability remains under test.
 
 ## Observations from the original failure
 
@@ -29,7 +31,7 @@ Inspecting `journalctl --user -u plasma-powerdevil.service` and kernel DRM/Thund
 2. **External-only layout.** With the laptop panel disabled, the external monitor is the only visible output. A placeholder-screen message can accompany an output change. That message alone cannot identify a DDC failure.
 3. **Other factors to isolate.** High refresh rates, monitor deep sleep and dock power management can affect link recovery. The configured mode and controller model alone do not establish the negotiated link speed, compression or the cause of a failed wake.
 
-## Fix (Rung 1A — Lowest-Risk, Reversible, No Root)
+## Disable PowerDevil DDC probing (Rung 1A)
 
 Disable PowerDevil's `libddcutil` DDC/CI probing via a user systemd drop-in (`POWERDEVIL_NO_DDCUTIL=1`). This skips [PowerDevil’s DDC detector](https://github.com/KDE/powerdevil/blob/v6.8.4/daemon/controllers/ddcutildetector.cpp#L84-L114). It leaves the internal backlight, monitor buttons and display sleep settings alone. Other programs can still use DDC/CI.
 
@@ -89,7 +91,7 @@ systemctl --user restart plasma-powerdevil.service
 Apply one rung at a time and test sleep/wake between changes:
 
 1. **Rung 1B — Lockscreen DPMS timeout (user-only):**
-   If the problem appears while locked on AC power, [check the separate locked display timeout](fedora-45-follow-up.md#locked-display-on-ac). Keep the screen lock enabled.
+   If the problem appears while locked on AC power, [check the separate locked display timeout](fedora-45-follow-up.md#locked-display-on-ac). A longer timeout only delays the transition. For a controlled trial, [disable automatic display sleep on AC](fedora-45-follow-up.md#prevent-automatic-display-sleep-on-ac). Keep the screen lock enabled.
 2. **Rung 2 — Refresh rate, monitor OSD, and dock isolation (user/hardware):**
    - Try a lower refresh rate listed for the current resolution, such as `120 Hz` or `100 Hz`. Record the original mode first. A lower rate reduces bandwidth demand.
    - Check the monitor OSD for **DisplayPort Version**, **Auto Source Switch**, and **Eco / Deep Sleep** options.

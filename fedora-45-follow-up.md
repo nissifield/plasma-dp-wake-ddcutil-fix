@@ -2,7 +2,7 @@
 
 29 December 2026 · KDE Plasma 6.8.4 on Wayland · Linux 7.3.11 · libddcutil 3.0.2
 
-The PowerDevil drop-in was already working. The external display still allowed DDC/CI and the lock screen used a much shorter display sleep timer than the desktop. We changed both user settings and verified the running configuration. A physical wake after extended display sleep remains unverified.
+The PowerDevil drop-in was already active. We disabled DDC/CI for the external display and extended the locked timeout to match the desktop. **The monitor failed again.** See the [30 December update](#prevent-automatic-display-sleep-on-ac) for the next trial and rollback.
 
 ## Evidence before the changes
 
@@ -55,8 +55,47 @@ busctl --user call org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement 
 
 The write and delete commands restored a temporary copy of the original configuration byte for byte. Both changes above are independent of `install.sh` and `uninstall.sh`.
 
-## What remains to test
+## Prevent automatic display sleep on AC
 
-With someone at the laptop and a way to recover the display, lock the session on AC, wait for actual display sleep and wake it using the keyboard. Confirm that the monitor shows the lock screen and returns to the original mode after unlocking. Repeat after a longer idle period. A lit lock screen before the timeout or an “on” status in software cannot confirm physical wake.
+30 December 2026 · Fedora 45 · Plasma Wayland 6.8.4 · Intel i915 · CalDigit TS3 Plus · Samsung LC34G55T
 
-If it fails again, note the time, check for matching DRM and Thunderbolt events, and test one variable at a time. Both 120 Hz and approximately 100 Hz were available at the same resolution here. Neither was applied.
+The display remained dark until the owner disconnected and restored monitor power. Both DDC changes were still active. The normal AC timeout was 3600 seconds and the locked timeout inherited it. Plasma clients reported no outputs twice during a long locked session. KWin saved its output configuration during the second event. Several clients logged each event. The journal showed no matching Thunderbolt disconnect, system suspend, DDC retry or explicit i915 link error. The timestamps alone cannot distinguish the initial fault from a recovery attempt.
+
+The owner reports that Windows wakes the display on the same setup. That helps narrow the investigation to differences between the two display paths. It does not tell us which of KWin, the Linux driver, dock negotiation or monitor behaviour is responsible.
+
+### Trial
+
+Use this only for failures associated with idle display sleep. It affects **all screens on AC**, including the laptop panel away from the dock. Expect increased power use and a lit lock screen. Automatic locking, battery settings, manual display-off commands and system suspend are separate. This change is independent of both repository scripts.
+
+Read and save the original value first. If it is already false, skip the change. Run the commands as the logged-in desktop user.
+
+```sh
+kreadconfig6 --file powerdevilrc --group AC --group Display --key TurnOffDisplayWhenIdle --default unset
+```
+
+```sh
+kwriteconfig6 --file powerdevilrc --group AC --group Display --key TurnOffDisplayWhenIdle --type bool false
+busctl --user call org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement org.kde.Solid.PowerManagement refreshStatus
+kreadconfig6 --file powerdevilrc --group AC --group Display --key TurnOffDisplayWhenIdle --default unset
+busctl --user call org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement org.kde.Solid.PowerManagement currentProfile
+kscreen-doctor --dpms show
+```
+
+Expect `false` and the `AC` profile while plugged in. [PowerDevil 6.8.4 skips the idle display timer when this switch is off](https://github.com/KDE/powerdevil/blob/v6.8.4/daemon/actions/bundled/dpms.cpp#L159-L229). On our system the profile refresh triggered a configuration read, only this key changed and all KScreen output settings stayed identical at 3440 × 1440, 165 Hz. Software reporting the display as on cannot confirm a visible picture.
+
+### Undo the trial
+
+If the original value was `unset`, remove just this override. If it was explicitly `true`, replace `--delete` with `--type bool true`. Leave a previously disabled setting alone.
+
+```sh
+kwriteconfig6 --file powerdevilrc --group AC --group Display --key TurnOffDisplayWhenIdle --delete
+busctl --user call org.kde.Solid.PowerManagement /org/kde/Solid/PowerManagement org.kde.Solid.PowerManagement refreshStatus
+```
+
+We tested the round trip on temporary copies with the key absent, true and false. Each copy matched its starting contents byte for byte.
+
+### What remains to test
+
+With the trial active, leave the laptop plugged in and locked for longer than the previous one-hour timeout. Check that the monitor continues to show the lock screen and accepts input. This tests avoidance of idle sleep. A true wake test requires restoring automatic sleep first and having someone present with a way to recover the display.
+
+If it goes dark again, record the time of the failure separately from any cable or power changes. Check whether the monitor can show its own on-screen menu before cycling power. Try one change at a time. The next candidate is 120 Hz at the same resolution with someone present. A separate test can bypass the dock with a direct USB-C to DisplayPort cable.
